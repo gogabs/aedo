@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Aedo</title>
+  <link rel="stylesheet" href="/src/styles.css" />
+</head>
+<body data-theme="light">
+  <!-- Library / empty state -->
+  <main id="library">
+    <button id="library-settings" class="icon" title="Configurações" aria-label="Configurações">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>
+    </button>
+    <div class="library-inner">
+      <h1 class="brand">Aedo</h1>
+      <button id="open-book" class="primary">Abrir livro</button>
+      <p class="hint">ou arraste um arquivo para a janela · EPUB, MOBI, AZW3, FB2, CBZ</p>
+      <ul id="recent"></ul>
+    </div>
+  </main>
+
+  <!-- Reader -->
+  <div id="reader" hidden>
+    <header id="toolbar" aria-label="Barra de ferramentas">
+      <div role="toolbar" aria-label="Ferramentas" class="tools">
+        <button id="close-book" class="icon" title="Voltar à biblioteca" aria-label="Voltar à biblioteca">
+          <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
+        </button>
+        <button id="play" class="play" title="Ler em voz alta (espaço)" aria-label="Ler em voz alta" aria-keyshortcuts="Space">
+          <svg class="i-play" viewBox="0 0 24 24"><path d="M7 5v14l12-7z"/></svg>
+          <svg class="i-pause" viewBox="0 0 24 24"><path d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>
+        </button>
+        <button id="add-bookmark" class="icon" title="Adicionar marcador (M)" aria-label="Adicionar marcador" aria-keyshortcuts="M">
+          <svg viewBox="0 0 24 24"><path d="M7 4h10v16l-5-4-5 4z"/></svg>
+        </button>
+        <button id="settings-button" class="icon" title="Configurações" aria-label="Configurações">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div id="reader-body">
+      <aside id="sidebar" aria-label="Barra lateral" hidden>
+        <div role="tablist" aria-label="Painéis" class="tabs">
+          <button role="tab" id="tab-toc" aria-controls="panel-toc" aria-selected="true">Sumário</button>
+          <button role="tab" id="tab-about" aria-controls="panel-about" aria-selected="false" tabindex="-1">Sobre</button>
+          <button role="tab" id="tab-voice" aria-controls="panel-voice" aria-selected="false" tabindex="-1">Voz</button>
+          <button role="tab" id="tab-marks" aria-controls="panel-marks" aria-selected="false" tabindex="-1">Marcadores</button>
+        </div>
+
+        <div role="tabpanel" id="panel-toc" aria-labelledby="tab-toc" class="panel">
+          <nav id="toc" aria-label="Sumário"></nav>
+        </div>
+
+        <div role="tabpanel" id="panel-about" aria-labelledby="tab-about" class="panel" hidden>
+          <img id="cover" alt="Capa" />
+          <dl id="about"></dl>
+        </div>
+
+        <div role="tabpanel" id="panel-voice" aria-labelledby="tab-voice" class="panel form" hidden>
+          <label>Narrador <select id="voice"></select></label>
+          <div class="row">
+            <label class="grow">Velocidade
+              <select id="speed">
+                <option value="0.8">0,8×</option>
+                <option value="1" selected>1×</option>
+                <option value="1.1">1,1×</option>
+                <option value="1.25">1,25×</option>
+                <option value="1.5">1,5×</option>
+                <option value="1.75">1,75×</option>
+                <option value="2">2×</option>
+              </select>
+            </label>
+            <label class="grow">Qualidade
+              <select id="live-steps">
+                <option value="12">Rápida (12 passos)</option>
+                <option value="16">Boa (16 passos)</option>
+                <option value="24">Alta (24 passos)</option>
+                <option value="32">Máxima (32 passos)</option>
+              </select>
+            </label>
+          </div>
+          <div class="row">
+            <button type="button" id="skip-back" class="ghost" aria-keyshortcuts="[">Frase anterior</button>
+            <button type="button" id="skip-fwd" class="ghost" aria-keyshortcuts="]">Próxima frase</button>
+          </div>
+          <fieldset>
+            <legend>Anunciar na leitura</legend>
+            <div id="speech-formats" class="checks"></div>
+            <label class="check"><input type="checkbox" id="speech-structures" /> Tabelas, listas, citações, figuras e imagens</label>
+          </fieldset>
+          <fieldset>
+            <legend>Gerar áudio adiantado</legend>
+            <p class="muted">Ao abrir o livro, o Aedo gera o capítulo atual e os dois seguintes. Daqui você adianta o resto, em segundo plano.</p>
+            <div class="row">
+              <button type="button" id="gen-book" class="ghost">Gerar a partir daqui</button>
+              <button type="button" id="gen-stop" class="ghost">Parar geração</button>
+            </div>
+          </fieldset>
+          <p id="status" class="muted"></p>
+        </div>
+
+        <div role="tabpanel" id="panel-marks" aria-labelledby="tab-marks" class="panel" hidden>
+          <ul id="bookmarks"></ul>
+          <p id="bookmarks-empty" class="muted">Nenhum marcador. Use o botão de marcador ou a tecla M no parágrafo onde está.</p>
+        </div>
+      </aside>
+
+      <main id="book" aria-label="Livro">
+        <div id="view-host"></div>
+      </main>
+    </div>
+
+    <nav id="pager" aria-label="Navegação do livro">
+      <button id="sidebar-toggle" class="icon" title="Barra lateral" aria-label="Barra lateral" aria-controls="sidebar" aria-expanded="false">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+      </button>
+      <button id="prev-chapter" class="icon" title="Capítulo anterior" aria-label="Capítulo anterior">
+        <svg viewBox="0 0 24 24"><path d="M18 6 11 12l7 6M11 6 4 12l7 6"/></svg>
+      </button>
+      <button id="prev-page" class="icon" title="Página anterior" aria-label="Página anterior">
+        <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
+      </button>
+      <div id="progress-wrap">
+        <input id="progress" type="range" min="0" max="1" step="0.001" value="0" aria-label="Posição no livro" />
+        <span id="location"></span>
+      </div>
+      <button id="next-page" class="icon" title="Próxima página" aria-label="Próxima página">
+        <svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>
+      </button>
+      <button id="next-chapter" class="icon" title="Próximo capítulo" aria-label="Próximo capítulo">
+        <svg viewBox="0 0 24 24"><path d="M6 6l7 6-7 6M13 6l7 6-7 6"/></svg>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Settings -->
+  <dialog id="settings">
+    <form method="dialog" class="settings-form">
+      <header><h2>Configurações</h2><button class="icon" value="close" aria-label="Fechar">✕</button></header>
+
+      <section>
+        <h3>Leitura</h3>
+        <div class="row">
+          <label>Tema
+            <select id="theme">
+              <option value="light">Claro</option>
+              <option value="sepia">Sépia</option>
+              <option value="dark">Escuro</option>
+            </select>
+          </label>
+          <label>Layout
+            <select id="flow">
+              <option value="paginated">Paginado</option>
+              <option value="scrolled">Rolagem contínua</option>
+            </select>
+          </label>
+          <label>Tamanho do texto
+            <input id="font-size" type="range" min="80" max="160" step="5" value="100" />
+          </label>
+        </div>
+      </section>
+
+      <section>
+        <h3>Sons</h3>
+        <div class="row">
+          <label class="check"><input id="sound-on" type="checkbox" /> Sons da interface</label>
+          <label class="grow">Volume da página
+            <input id="sound-vol-page" type="range" min="0" max="100" step="5" />
+          </label>
+          <label class="grow">Volume dos capítulos
+            <input id="sound-vol-chapter" type="range" min="0" max="100" step="5" />
+          </label>
+          <label class="grow">Volume dos sinais
+            <input id="sound-vol-signal" type="range" min="0" max="100" step="5" />
+          </label>
+        </div>
+      </section>
+
+      <section>
+        <h3>Voz</h3>
+        <p class="muted">Narrador, velocidade e qualidade ao ouvir ficam na aba Voz da barra lateral.</p>
+        <div class="row">
+          <label class="grow">Qualidade ao gerar o livro inteiro
+            <select id="bg-steps">
+              <option value="12">Rápida (12 passos)</option>
+              <option value="16">Boa (16 passos)</option>
+              <option value="24">Alta (24 passos)</option>
+              <option value="32">Máxima (32 passos)</option>
+            </select>
+          </label>
+        </div>
+        <p class="muted">Quanto mais passos, melhor a voz e mais lenta a geração. Trechos já gerados não são refeitos ao mudar a qualidade.</p>
+        <details>
+          <summary>Adicionar voz clonada</summary>
+          <p class="muted">Um WAV de 3 a 10 segundos de alguém falando português, sem música, e o texto exato do que é dito.</p>
+          <div class="row">
+            <label>Nome <input id="new-voice-name" placeholder="narrador" /></label>
+            <label class="grow">Arquivo WAV
+              <span class="file-pick"><input id="new-voice-wav" readonly placeholder="nenhum arquivo" /><button type="button" id="pick-wav" class="ghost">Escolher…</button></span>
+            </label>
+          </div>
+          <label>Transcrição <textarea id="new-voice-text" rows="2"></textarea></label>
+          <div class="row end">
+            <button type="button" id="remove-voice" class="ghost danger">Remover voz selecionada</button>
+            <button type="button" id="add-voice" class="primary">Adicionar voz</button>
+          </div>
+        </details>
+      </section>
+
+      <section>
+        <h3>Áudio guardado</h3>
+        <div class="row">
+          <span id="cache-info" class="muted"></span>
+          <button type="button" id="cache-clear" class="ghost danger">Limpar cache</button>
+        </div>
+      </section>
+
+      <section>
+        <h3>Motor OmniVoice <span id="server-dot" class="dot"></span><span id="server-state" class="muted"></span></h3>
+        <label>tts-server.exe <input id="cfg-exe" placeholder="Motor incluído no Aedo" /></label>
+        <label>Modelo (omnivoice-base-*.gguf) <input id="cfg-model" /></label>
+        <label>Codec (omnivoice-tokenizer-*.gguf) <input id="cfg-codec" /></label>
+        <div class="row">
+          <label>Dispositivo
+            <select id="cfg-device">
+              <option value="CPU">CPU</option>
+              <option value="Vulkan0">GPU integrada (Vulkan)</option>
+              <option value="">Automático</option>
+            </select>
+          </label>
+          <label>Porta <input id="cfg-port" type="number" min="1024" max="65535" /></label>
+          <label class="check"><input id="cfg-autostart" type="checkbox" /> Iniciar com o app</label>
+        </div>
+        <div class="row end">
+          <button type="button" id="server-restart" class="primary">Salvar e reiniciar motor</button>
+        </div>
+        <pre id="server-log"></pre>
+      </section>
+    </form>
+  </dialog>
+
+  <div id="toast" role="status"></div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

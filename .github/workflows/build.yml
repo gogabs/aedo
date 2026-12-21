@@ -1,0 +1,87 @@
+# Builds the installer and the portable zip on every push to main, keeps them as
+# workflow artifacts and publishes them in the rolling "ultima-versao" release.
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  VULKAN_VERSION: 1.4.370.0
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      # The engine only changes with the build script or the patch: cache it.
+      - name: Cache engine
+        id: engine-cache
+        uses: actions/cache@v4
+        with:
+          path: src-tauri/engine
+          key: engine-${{ env.VULKAN_VERSION }}-${{ hashFiles('scripts/build-engine.ps1', 'scripts/omnivoice-aedo.patch') }}
+
+      - name: Install Vulkan SDK
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $installer = "$env:RUNNER_TEMP\vulkansdk.exe"
+          curl.exe -fsSL -o $installer "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_VERSION.exe"
+          & $installer --root "C:\VulkanSDK\$env:VULKAN_VERSION" --accept-licenses --default-answer --confirm-command install
+          if ($LASTEXITCODE) { throw "Vulkan SDK install failed ($LASTEXITCODE)" }
+          "VULKAN_SDK=C:\VulkanSDK\$env:VULKAN_VERSION" >> $env:GITHUB_ENV
+          "C:\VulkanSDK\$env:VULKAN_VERSION\Bin" >> $env:GITHUB_PATH
+
+      - name: Build engine (Vulkan + CPU)
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: ./scripts/build-engine.ps1 -Bundle -Vulkan -SkipModels -SourceDir "$env:RUNNER_TEMP\omnivoice.cpp"
+
+      - run: npm ci
+
+      - name: Build app and installer
+        run: npx tauri build
+
+      - name: Portable zip
+        shell: pwsh
+        run: ./scripts/package-portable.ps1
+
+      - name: Copy installer
+        shell: pwsh
+        run: Copy-Item src-tauri/target/release/bundle/nsis/*.exe instalador/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aedo-${{ github.sha }}
+          path: instalador/*
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = 'ultima-versao'
+          gh release delete $tag --cleanup-tag --yes 2>$null
+          $notes = "Compilado do commit $env:GITHUB_SHA.`n`n- **Aedo_*_x64-setup.exe**: instalador.`n- **Aedo_*_x64-portatil.zip**: versão portátil (guarda tudo na própria pasta).`n`nNa primeira vez, o Aedo baixa os modelos de voz (cerca de 1,3 GB)."
+          gh release create $tag (Get-ChildItem instalador/*).FullName --title "Aedo (última versão)" --notes $notes --target $env:GITHUB_SHA --prerelease

@@ -1,0 +1,9 @@
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/schemas/
+# Built by scripts/build-engine.ps1 -Bundle (in CI too)
+src-tauri/engine/
+# Installer and portable zip
+instalador/
+*.log

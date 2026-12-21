@@ -1,0 +1,118 @@
+diff --git a/src/duration-estimator.h b/src/duration-estimator.h
+index 0ad9765..b59f298 100644
+--- a/src/duration-estimator.h
++++ b/src/duration-estimator.h
+@@ -9,6 +9,7 @@
+ 
+ #include <cmath>
+ #include <cstdint>
++#include <cstdlib>
+ #include <cstring>
+ #include <string>
+ 
+@@ -1225,7 +1226,13 @@ static int duration_estimate_tokens(const std::string & target_text,
+         rd = 25;
+     }
+     float est    = duration_estimate(target_text, rt, (float) rd);
+-    int   tokens = (int) est;
++    // Aedo patch: a little headroom (5% + 6 frames, ~0.25 s) so the model
++    // is not forced to cut the last syllable; the trailing silence it
++    // leaves is trimmed by the silence remover.
++    // OV_DURATION_SCALE / OV_DURATION_PAD override them, for tuning.
++    static const float scale = getenv("OV_DURATION_SCALE") ? (float) atof(getenv("OV_DURATION_SCALE")) : 1.05f;
++    static const int   pad   = getenv("OV_DURATION_PAD") ? atoi(getenv("OV_DURATION_PAD")) : 6;
++    int   tokens = (int) (est * scale) + pad;
+     if (tokens < 1) {
+         tokens = 1;
+     }
+diff --git a/src/pipeline-tts.cpp b/src/pipeline-tts.cpp
+index 24871ac..6a2a2e9 100644
+--- a/src/pipeline-tts.cpp
++++ b/src/pipeline-tts.cpp
+@@ -1060,7 +1060,8 @@ static ov_status tts_synthesize_long_stream_internal(PipelineTTS *         pt,
+                                                      const char *          dump_dir,
+                                                      tts_cancel *          cc,
+                                                      ov_audio_chunk_cb     on_chunk,
+-                                                     void *                on_chunk_ud) {
++                                                     void *                on_chunk_ud,
++                                                     bool                  edge_fade) {
+     if (tts_should_cancel(cc)) {
+         return OV_STATUS_CANCELLED;
+     }
+@@ -1088,7 +1089,10 @@ static ov_status tts_synthesize_long_stream_internal(PipelineTTS *         pt,
+     fade_pad_stream        fp;
+     cf.init(sr, 0.3);
+     sr_stage.init(sr, 500, 100, 100, -50.0);
+-    fp.init(sr, 0.1, 0.1);
++    // edge_fade false (Aedo patch): no padding and only a 10 ms de-click ramp
++    // instead of 100 ms, so short utterances keep their first and last
++    // phonemes at full level.
++    fp.init(sr, edge_fade ? 0.1 : 0.01, edge_fade ? 0.1 : 0.0);
+ 
+     bool aborted = false;
+ 
+@@ -1472,7 +1476,8 @@ ov_status pipeline_tts_synthesize(PipelineTTS *         pt,
+         ov_status rc = tts_synthesize_long_stream_internal(
+             pt, pc, tok, text, lang, instruct, params->T_override, params->chunk_duration_sec,
+             params->chunk_threshold_sec, params->denoise, mg_cfg, synth_ref_text, synth_ref_tokens, synth_ref_T,
+-            synth_ref_rms, params->dump_dir, &cc, params->on_chunk, params->on_chunk_user_data);
++            synth_ref_rms, params->dump_dir, &cc, params->on_chunk, params->on_chunk_user_data,
++            params->abi_version >= 3 ? params->postproc : true);
+         if (cc.triggered) {
+             ov_set_error("ov_synthesize : cancelled by ov_cancel_cb");
+             return OV_STATUS_CANCELLED;
+diff --git a/src/tts-server.h b/src/tts-server.h
+index a00b997..4f920fc 100644
+--- a/src/tts-server.h
++++ b/src/tts-server.h
+@@ -46,6 +46,12 @@ struct tts_request {
+     // random seed per request, matching the CLI convention; anything
+     // else forwards verbatim for reproducible output.
+     int64_t seed;
++
++    // Optional MaskGIT decode steps (fewer is faster). 0 keeps the default (32).
++    int steps;
++
++    // Optional edge fade + padding on the output (default true).
++    bool fade;
+ };
+ 
+ // One voice registration parsed from the POST /v1/audio/voices JSON body.
+@@ -174,6 +180,22 @@ static bool tts_parse_request(const std::string & body, tts_request & req, std::
+     }
+     req.seed = seed ? yyjson_get_sint(seed) : -1;
+ 
++    yyjson_val * steps = yyjson_obj_get(root, "steps");
++    if (steps && (!yyjson_is_int(steps) || yyjson_get_sint(steps) < 1 || yyjson_get_sint(steps) > 64)) {
++        err = "'steps' must be an integer between 1 and 64";
++        yyjson_doc_free(doc);
++        return false;
++    }
++    req.steps = steps ? (int) yyjson_get_sint(steps) : 0;
++
++    yyjson_val * fade = yyjson_obj_get(root, "fade");
++    if (fade && !yyjson_is_bool(fade)) {
++        err = "'fade' must be a boolean";
++        yyjson_doc_free(doc);
++        return false;
++    }
++    req.fade = fade ? yyjson_get_bool(fade) : true;
++
+     yyjson_doc_free(doc);
+ 
+     if (req.format != "pcm" && req.format != "wav") {
+diff --git a/tools/tts-server.cpp b/tools/tts-server.cpp
+index cf903d0..f6ac65d 100644
+--- a/tools/tts-server.cpp
++++ b/tools/tts-server.cpp
+@@ -246,6 +246,10 @@ int main(int argc, char ** argv) {
+         // fresh hardware random seed, anything else lands verbatim on
+         // the MaskGIT sampler for reproducible output.
+         p.mg_seed = (req.seed < 0) ? (uint64_t) std::random_device{}() : (uint64_t) req.seed;
++        if (req.steps > 0) {
++            p.mg_num_step = req.steps;
++        }
++        p.postproc = req.fade;
+ 
+         // Trampoline : the C ABI on_chunk forwards to the C++ sink.
+         const tts_sink * sink_ptr = &sink;
