@@ -14,9 +14,6 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  VULKAN_VERSION: 1.4.370.0
-
 jobs:
   windows:
     runs-on: windows-latest
@@ -33,30 +30,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-
-      # The engine only changes with the build script or the patch: cache it.
-      - name: Cache engine
-        id: engine-cache
-        uses: actions/cache@v4
-        with:
-          path: src-tauri/engine
-          key: engine-${{ env.VULKAN_VERSION }}-${{ hashFiles('scripts/build-engine.ps1', 'scripts/omnivoice-aedo.patch') }}
-
-      - name: Install Vulkan SDK
-        if: steps.engine-cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          $installer = "$env:RUNNER_TEMP\vulkansdk.exe"
-          curl.exe -fsSL -o $installer "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_VERSION.exe"
-          & $installer --root "C:\VulkanSDK\$env:VULKAN_VERSION" --accept-licenses --default-answer --confirm-command install
-          if ($LASTEXITCODE) { throw "Vulkan SDK install failed ($LASTEXITCODE)" }
-          "VULKAN_SDK=C:\VulkanSDK\$env:VULKAN_VERSION" >> $env:GITHUB_ENV
-          "C:\VulkanSDK\$env:VULKAN_VERSION\Bin" >> $env:GITHUB_PATH
-
-      - name: Build engine (Vulkan + CPU)
-        if: steps.engine-cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: ./scripts/build-engine.ps1 -Bundle -Vulkan -SkipModels -SourceDir "$env:RUNNER_TEMP\omnivoice.cpp"
 
       - run: npm ci
 
@@ -83,5 +56,5 @@ jobs:
         run: |
           $tag = 'ultima-versao'
           gh release delete $tag --cleanup-tag --yes 2>$null
-          $notes = "Compilado do commit $env:GITHUB_SHA.`n`n- **Aedo_*_x64-setup.exe**: instalador.`n- **Aedo_*_x64-portatil.zip**: versão portátil (guarda tudo na própria pasta).`n`nNa primeira vez, o Aedo baixa os modelos de voz (cerca de 1,3 GB)."
+          $notes = "Compilado do commit $env:GITHUB_SHA.`n`n- **Aedo_*_x64-setup.exe**: instalador.`n- **Aedo_*_x64-portatil.zip**: versão portátil (guarda os dados na própria pasta)."
           gh release create $tag (Get-ChildItem instalador/*).FullName --title "Aedo (última versão)" --notes $notes --target $env:GITHUB_SHA --prerelease

@@ -3,7 +3,7 @@
 // keyboard and screen reader focus can be moved to them. They carry
 // data-aedo, which the CFI code ignores, so saved positions stay valid.
 
-import { blockOf, readableBlocks } from './segment.ts'
+import { blockOf, readableBlocks } from './blocks.ts'
 
 export interface Bookmark {
   id: string
@@ -20,6 +20,22 @@ function blocks(doc: Document): Element[] {
   let b = blockCache.get(doc)
   if (!b) blockCache.set(doc, b = readableBlocks(doc))
   return b
+}
+
+// A focused paragraph is announced by screen readers as "<text> paragraph".
+// While it has focus it gets role="cell": NVDA and others read a focused cell's
+// text without naming the role, and browsers keep the role outside a table.
+// Headings, list items, quotes and images keep their own roles, which are useful.
+const QUIET = new Set(['p', 'div', 'section', 'article', 'dd', 'dt', 'pre', 'figcaption', 'caption', 'body', 'span'])
+function quiet(el: Element | null) {
+  if (!el || el.hasAttribute('role') || !QUIET.has(el.localName) || el.hasAttribute('data-aedo')) return
+  el.setAttribute('role', 'cell')
+  el.setAttribute('data-aedo-quiet', '')
+}
+function unquiet(el: Element | null) {
+  if (!el?.hasAttribute('data-aedo-quiet')) return
+  el.removeAttribute('role')
+  el.removeAttribute('data-aedo-quiet')
 }
 
 function excerpt(el: Element): string {
@@ -72,7 +88,35 @@ export class BookNav {
 
   focusElement(el: Element) {
     if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1')
+    quiet(el)
     ;(el as HTMLElement).focus()
+  }
+
+  /** Make a chapter's paragraphs focusable, so a screen reader switching from
+   *  browse to focus mode lands on the paragraph it was reading, not the document. */
+  prepare(doc: Document) {
+    for (const b of blocks(doc)) if (!b.hasAttribute('tabindex')) b.setAttribute('tabindex', '-1')
+    doc.addEventListener('focusin', e => quiet(e.target as Element))
+    doc.addEventListener('focusout', e => unquiet(e.target as Element))
+  }
+
+  /** Focus the paragraph at the top of the current page. */
+  focusFirstVisible() {
+    const c = this.#current()
+    if (!c) return
+    const list = blocks(c.doc)
+    if (list.length) this.#focusBlock(list[this.#firstVisible(c.doc)])
+  }
+
+  /** Go to a chapter and, if `focus`, put focus on its first paragraph. */
+  async goToSection(index: number, focus: boolean) {
+    const loaded = this.#waitLoad(index)
+    await this.#view.renderer.goTo({ index })
+    await loaded
+    if (!focus) return
+    const n = this.#current()
+    const nl = n && blocks(n.doc)
+    if (nl?.length) this.#focusBlock(nl[0])
   }
 
   #focusBlock(el: Element) {
@@ -107,9 +151,7 @@ export class BookNav {
     while (next >= 0 && next < sections.length && sections[next].linear === 'no') next += delta
     if (next < 0 || next >= sections.length) return this.onSound('limit')
     this.onSound('chapter')
-    const loaded = this.#waitLoad(next)
-    await this.#view.renderer.goTo({ index: next })
-    await loaded
+    await this.goToSection(next, false)
     const n = this.#current()
     if (!n) return
     const nl = blocks(n.doc)
@@ -118,11 +160,11 @@ export class BookNav {
 
   // ---------- bookmarks ----------
 
-  /** Bookmark the focused paragraph, else the one being read aloud, else the top of the page. */
-  add(reading: Element | null): Bookmark | null {
+  /** Bookmark the focused paragraph, else the one at the top of the page. */
+  add(): Bookmark | null {
     const c = this.#current()
     if (!c) return null
-    const el = this.focusedBlock() ?? (reading && blockOf(reading)) ?? blocks(c.doc)[this.#firstVisible(c.doc)]
+    const el = this.focusedBlock() ?? blocks(c.doc)[this.#firstVisible(c.doc)]
     if (!el) return null
     const range = c.doc.createRange()
     const walker = c.doc.createTreeWalker(el, NodeFilter.SHOW_TEXT)

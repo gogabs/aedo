@@ -21,17 +21,12 @@
       }
     ],
     "security": {
-      "csp": null,
-      "assetProtocol": {
-        "enable": true,
-        "scope": ["$APPLOCALDATA/cache/**"]
-      }
+      "csp": null
     }
   },
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "resources": ["engine/**/*"],
     "windows": { "nsis": { "languages": ["PortugueseBR"], "installMode": "currentUser" } },
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico"]
   }

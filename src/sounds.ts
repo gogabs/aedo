@@ -1,49 +1,35 @@
 // Interface sounds. Most are synthesized with Web Audio (one soft, bell-like
-// timbre for all of them); page turns and chapter start/end are recorded files.
+// timbre for all of them); page turns and chapter changes are recorded files.
 
 import pageUrl from './sounds/page.ogg?url'
 import chapterStartUrl from './sounds/chapter-start.ogg?url'
-import chapterEndUrl from './sounds/chapter-end.ogg?url'
 
-type FileSound = 'page' | 'chapter-start' | 'chapter-end'
-export type SoundName =
-  | 'start' | 'pause' | 'wait' | 'end' | 'error'
-  | 'bookmark-hit' | 'limit' | 'bookmark-add' | 'bookmark-remove'
-  | 'engine-ready' | 'gen-done' | FileSound
+type FileSound = 'page' | 'chapter-start'
+export type SoundName = 'bookmark-hit' | 'limit' | 'bookmark-add' | 'bookmark-remove' | FileSound
 
 export type SoundGroup = 'page' | 'chapter' | 'signal'
 export const groupOf = (name: SoundName): SoundGroup =>
   name === 'page' ? 'page' : name.startsWith('chapter') ? 'chapter' : 'signal'
 
-const FILES: Record<FileSound, string> = { page: pageUrl, 'chapter-start': chapterStartUrl, 'chapter-end': chapterEndUrl }
+const FILES: Record<FileSound, string> = { page: pageUrl, 'chapter-start': chapterStartUrl }
 
 type Note = [freq: number, at: number, dur: number, gain?: number]
 
 // Notes: [frequency Hz, start s, duration s, relative gain]
 const PATTERNS: Record<Exclude<SoundName, FileSound>, { notes: Note[]; wave?: OscillatorType }> = {
-  start: { notes: [[659, 0, .09], [988, .07, .14]] },
-  pause: { notes: [[988, 0, .09], [659, .07, .14]] },
-  wait: { notes: [[1320, 0, .03, .35]] },
-  end: { notes: [[523, 0, .8], [659, .03, .8, .8], [784, .06, .8, .7], [1047, .09, .9, .6]] },
-  error: { notes: [[196, 0, .18], [147, .12, .28]], wave: 'triangle' },
   'bookmark-hit': { notes: [[1568, 0, .16, .7]], wave: 'triangle' },
   limit: { notes: [[110, 0, .09, 1.4]], wave: 'triangle' },
   'bookmark-add': { notes: [[784, 0, .08], [1175, .06, .14]] },
   'bookmark-remove': { notes: [[1175, 0, .08], [784, .06, .14]] },
-  'engine-ready': { notes: [[440, 0, .2, .7], [659, .1, .3, .7]] },
-  'gen-done': { notes: [[523, 0, .12], [784, .08, .12], [1047, .16, .3]] },
 }
 
 export class Sounds {
   enabled = true
-  /** Volume per group, 0–1: page turns, chapter start/end, and the synthesized signals. */
+  /** Volume per group, 0–1: page turns, chapter changes, and the synthesized signals. */
   volumes: Record<SoundGroup, number> = { page: 0.5, chapter: 0.5, signal: 0.5 }
-  /** True while the voice is speaking: sounds get quieter so they never cover it. */
-  speaking = false
 
   #ctx: AudioContext | null = null
   #buffers = new Map<FileSound, Promise<AudioBuffer>>()
-  #waitTimer = 0
 
   #context(): AudioContext {
     if (!this.#ctx) this.#ctx = new AudioContext()
@@ -51,7 +37,7 @@ export class Sounds {
     return this.#ctx
   }
 
-  #level(name: SoundName) { return this.volumes[groupOf(name)] * (this.speaking ? 0.45 : 1) }
+  #level(name: SoundName) { return this.volumes[groupOf(name)] }
 
   /** Plays a sound; resolves when it has finished (immediately when sounds are off). */
   play(name: SoundName): Promise<void> {
@@ -102,20 +88,6 @@ export class Sounds {
     await new Promise<void>(res => { src.onended = () => res(); src.start() })
   }
 
-  /** Soft ticking while playback waits for the engine; starts only after 1 s. */
-  startWaiting() {
-    this.stopWaiting()
-    this.#waitTimer = window.setTimeout(() => {
-      this.play('wait')
-      this.#waitTimer = window.setInterval(() => this.play('wait'), 900)
-    }, 1000)
-  }
-
-  stopWaiting() {
-    clearTimeout(this.#waitTimer)
-    clearInterval(this.#waitTimer)
-    this.#waitTimer = 0
-  }
 }
 
 export const sounds = new Sounds()

@@ -1,10 +1,7 @@
 import './lib/foliate-js/view.js'
 import { invoke } from '@tauri-apps/api/core'
-import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
-import { ReadAloud, generateBook, type VoiceChoice } from './read-aloud.ts'
-import { FORMATS, type Format, type SpeechOptions } from './segment.ts'
 import { BookNav } from './book-nav.ts'
 import { sounds } from './sounds.ts'
 
@@ -48,21 +45,19 @@ function langString(x: unknown): string {
 
 // ---------- settings (UI prefs) ----------
 interface Prefs {
-  theme: string; flow: string; fontSize: number; speed: number; voice: string
-  liveSteps: number; bgSteps: number; sidebar: boolean; tab: string; speech: SpeechOptions
+  theme: string; flow: string; fontSize: number; sidebar: boolean; tab: string
+  /** What the Left/Right arrows do in the book: turn the page or change chapter. */
+  arrows: 'page' | 'chapter'
   soundOn: boolean; soundVolumes: { page: number; chapter: number; signal: number }
 }
 const prefs: Prefs = {
-  theme: 'light', flow: 'paginated', fontSize: 100, speed: 1, voice: 'narradora-1', liveSteps: 16, bgSteps: 32,
-  sidebar: false, tab: 'toc', speech: { formats: [...FORMATS], structures: true },
+  theme: 'light', flow: 'paginated', fontSize: 100, sidebar: false, tab: 'toc', arrows: 'page',
   soundOn: true, soundVolumes: { page: 0.5, chapter: 0.5, signal: 0.5 },
   ...store.get<Partial<Prefs>>('prefs', {}),
 }
-// 8 steps was dropped as an option (too low quality).
-if (prefs.liveSteps < 12) prefs.liveSteps = 16
-if (prefs.bgSteps < 12) prefs.bgSteps = 32
-// The automatic voice was removed: it changed voice on every chunk.
-if (!prefs.voice) prefs.voice = 'narradora-1'
+// Settings of the voice reading, which was removed.
+for (const k of ['speed', 'voice', 'liveSteps', 'bgSteps', 'speech']) delete (prefs as unknown as Record<string, unknown>)[k]
+if (prefs.tab === 'voice') prefs.tab = 'toc'
 const savePrefs = () => store.set('prefs', prefs)
 function applySoundPrefs() {
   sounds.enabled = prefs.soundOn
@@ -90,7 +85,6 @@ function bookCSS(): string {
     pre { white-space: pre-wrap !important; }
     img, svg { max-width: 100%; height: auto; }
     aside[epub|type~="footnote"], aside[epub|type~="endnote"], aside[epub|type~="note"], aside[epub|type~="rearnote"] { display: none; }
-    ::highlight(aedo-tts) { background-color: ${t.hl}; color: inherit; }
     ::selection { background: ${t.hl}; }
     [tabindex="-1"]:focus { outline: 2px solid ${t.accent}; outline-offset: 3px; border-radius: 2px; }
     .aedo-bookmark { display: inline-block; width: .7em; height: 1em; margin-right: .45em; vertical-align: -.1em;
@@ -101,7 +95,6 @@ function bookCSS(): string {
 
 // ---------- reader state ----------
 let view: FoliateView | null = null
-let tts: ReadAloud | null = null
 let nav: BookNav | null = null
 let currentPath = ''
 let tocLinks: { href: string; el: HTMLAnchorElement }[] = []
@@ -146,23 +139,6 @@ async function openBook(path: string) {
     nav.onSound = n => sounds.play(n === 'chapter' ? 'chapter-start' : n)
     renderBookmarks()
 
-    tts = new ReadAloud(view)
-    tts.setSpeed(prefs.speed)
-    tts.voice = voiceChoice()
-    tts.liveSteps = prefs.liveSteps
-    tts.speech = prefs.speech
-    tts.addEventListener('state', e => { updatePlayButton((e as CustomEvent).detail); stateSounds((e as CustomEvent).detail) })
-    tts.addEventListener('speaking', () => {
-      sounds.stopWaiting()
-      sounds.speaking = true
-      if (justStarted) { justStarted = false; sounds.play('start') }
-    })
-    tts.addEventListener('page', () => { if (prefs.flow === 'paginated') sounds.play('page') })
-    tts.onChapterEnd = () => sounds.play('chapter-end')
-    tts.onChapterStart = () => sounds.play('chapter-start')
-    tts.addEventListener('end', () => sounds.play('chapter-end').then(() => sounds.play('end')))
-    tts.addEventListener('error', () => sounds.play('error'))
-    tts.addEventListener('status', e => { setStatus((e as CustomEvent).detail); toast((e as CustomEvent).detail) })
 
     $('#library').hidden = true
     $('#reader').hidden = false
@@ -170,8 +146,6 @@ async function openBook(path: string) {
 
     const last = store.get<string | null>('pos:' + path, null)
     await view.init({ lastLocation: last ?? undefined, showTextStart: !last })
-    // Start generating a little ahead right away, so play rarely has to wait.
-    tts.prepareAhead()
 
     const recent = store.get<{ path: string; title: string; author: string }[]>('recent', [])
       .filter(r => r.path !== path)
@@ -185,9 +159,6 @@ async function openBook(path: string) {
 }
 
 function closeBook() {
-  tts?.stop()
-  invoke('tts_clear')
-  tts = null
   nav = null
   view?.close()
   view?.remove()
@@ -201,17 +172,9 @@ function closeBook() {
 
 function onLoad(e: CustomEvent<{ doc: Document; index: number }>) {
   const { doc, index } = e.detail
-  tts?.onSectionLoad(index)
   nav?.inject(doc, index)
+  nav?.prepare(doc)
   doc.addEventListener('keydown', onKey)
-  // Double-click a sentence to read from there.
-  doc.addEventListener('dblclick', ev => {
-    const pos = (doc as Document & { caretRangeFromPoint?(x: number, y: number): Range | null })
-      .caretRangeFromPoint?.(ev.clientX, ev.clientY)
-    if (!pos || !tts) return
-    doc.getSelection()?.removeAllRanges()
-    tts.playFrom(doc, { node: pos.startContainer, offset: pos.startOffset })
-  })
 }
 
 function onRelocate(e: CustomEvent<FoliateLocation>) {
@@ -348,7 +311,7 @@ function renderBookmarks() {
 
 function addBookmark() {
   if (!nav) return
-  const bm = nav.add(tts?.currentElement ?? null)
+  const bm = nav.add()
   sounds.play(bm ? 'bookmark-add' : 'limit')
   toast(bm ? `Marcador adicionado: ${bm.label}` : 'Já existe um marcador aqui')
 }
@@ -359,67 +322,28 @@ function focusBook() {
   if (!nav.focusedBlock()) nav.moveParagraph(1)
 }
 
-// ---------- player ----------
-let lastState = 'stopped'
-let justStarted = false
-function stateSounds(state: string) {
-  const active = (s: string) => s === 'playing' || s === 'waiting'
-  if (active(state) && !active(lastState)) justStarted = true
-  if (state === 'waiting') sounds.startWaiting()
-  else sounds.stopWaiting()
-  if (!active(state)) sounds.speaking = false
-  if (state === 'paused' && active(lastState)) sounds.play('pause')
-  lastState = state
-}
-
+// ---------- page and chapter ----------
 /** Turn the page with a page sound (a knock at the start/end of the book). */
 async function turnPage(dir: 'left' | 'right') {
   if (!view) return
   const before = view.lastLocation?.cfi
+  // A screen reader in focus mode follows the focus: keep it on the page.
+  const hadFocus = !!nav?.focusedBlock()
   await (dir === 'left' ? view.goLeft() : view.goRight())
-  if (view.lastLocation?.cfi === before) sounds.play('limit')
-  else sounds.play('page')
+  if (view.lastLocation?.cfi === before) return sounds.play('limit')
+  sounds.play('page')
+  if (hadFocus) nav?.focusFirstVisible()
 }
 
 async function goChapter(delta: 1 | -1) {
-  if (!view) return
+  if (!view || !nav) return
   const sections = view.book.sections
   let i = (view.renderer.getContents()[0]?.index ?? 0) + delta
   while (i >= 0 && i < sections.length && sections[i].linear === 'no') i += delta
   if (i < 0 || i >= sections.length) return sounds.play('limit')
   sounds.play('chapter-start')
-  await view.renderer.goTo({ index: i })
+  await nav.goToSection(i, !!nav.focusedBlock())
 }
-function updatePlayButton(state: string) {
-  const b = $('#play')
-  const on = state === 'playing' || state === 'waiting'
-  b.classList.toggle('active', on)
-  b.classList.toggle('waiting', state === 'waiting')
-  b.setAttribute('aria-label', on ? 'Pausar leitura' : 'Ler em voz alta')
-  b.title = on ? 'Pausar leitura (espaço)' : 'Ler em voz alta (espaço)'
-  if (state === 'waiting') setStatus(serverReady ? 'Gerando voz…' : 'Aguardando o motor de voz…')
-  else if (state === 'playing') setStatus(queueStatus())
-  else if (state === 'stopped') setStatus('')
-}
-let pending = 0
-const queueStatus = () => pending > 0 ? `${pending} trechos na fila` : ''
-function setStatus(s: string) { $('#status').textContent = s }
-
-/** Play/pause; starting from the focused paragraph when there is one. */
-function togglePlay() {
-  if (!tts) return
-  const focused = nav?.focusedBlock()
-  if (tts.state !== 'playing' && tts.state !== 'waiting' && focused) tts.playFromElement(focused)
-  else tts.toggle()
-}
-
-let generatingBook = false
-listen<number>('tts-queue', e => {
-  pending = e.payload
-  if (generatingBook && pending === 0) { generatingBook = false; sounds.play('gen-done'); toast('Geração em segundo plano concluída') }
-  if (tts?.state === 'playing' || tts?.state === 'stopped' || tts?.state === 'paused') setStatus(queueStatus())
-})
-
 // ---------- library ----------
 function renderRecent() {
   const list = $('#recent')
@@ -451,149 +375,34 @@ async function pickBook() {
 function onKey(e: KeyboardEvent) {
   const target = e.target as HTMLElement
   if (target?.closest?.('input, textarea, select, dialog, [role=tablist], #sidebar, button')) {
-    // Space and arrows keep their normal meaning on controls.
+    // Arrows keep their normal meaning on controls.
     return
   }
   if (e.ctrlKey || e.altKey || e.metaKey) return
+  const chapters = prefs.arrows === 'chapter'
   switch (e.key) {
-    case ' ': e.preventDefault(); togglePlay(); break
-    case 'ArrowLeft': case 'PageUp': e.preventDefault(); turnPage('left'); break
-    case 'ArrowRight': case 'PageDown': e.preventDefault(); turnPage('right'); break
+    case 'ArrowLeft': e.preventDefault(); chapters ? goChapter(-1) : turnPage('left'); break
+    case 'ArrowRight': e.preventDefault(); chapters ? goChapter(1) : turnPage('right'); break
+    case 'PageUp': e.preventDefault(); turnPage('left'); break
+    case 'PageDown': e.preventDefault(); turnPage('right'); break
     case 'ArrowUp': e.preventDefault(); nav?.moveParagraph(-1); break
     case 'ArrowDown': e.preventDefault(); nav?.moveParagraph(1); break
     case 'm': case 'M': addBookmark(); break
-    case '[': tts?.skip(-1); break
-    case ']': tts?.skip(1); break
   }
 }
 
-// ---------- engine / settings dialog ----------
-interface Voice { name: string; ref_text: string; wav_path: string }
-interface Config {
-  server_exe: string; model_path: string; codec_path: string; device: string; port: number
-  language: string; seed: number; voices: Voice[]; autostart: boolean
-}
-interface ServerStatus { running: boolean; healthy: boolean; registered: string[]; log: string[] }
-
-let serverReady = false
-let config: Config
-
-async function loadConfig() {
-  config = await invoke<Config>('get_config')
-  $<HTMLInputElement>('#cfg-exe').value = config.server_exe
-  $<HTMLInputElement>('#cfg-model').value = config.model_path
-  $<HTMLInputElement>('#cfg-codec').value = config.codec_path
-  $<HTMLSelectElement>('#cfg-device').value = config.device
-  $<HTMLInputElement>('#cfg-port').value = String(config.port)
-  $<HTMLInputElement>('#cfg-autostart').checked = config.autostart
-  renderVoices()
-}
-
-// Shipped with the app (registered by the Rust side on every engine start).
-const BUILTIN_VOICES: [string, string][] = [
-  ['narradora-1', 'Narradora 1 (feminina)'],
-  ['narradora-2', 'Narradora 2 (feminina, grave)'],
-  ['narrador-3', 'Narrador 3 (masculino)'],
-  ['narrador-4', 'Narrador 4 (masculino, grave)'],
-]
-const isBuiltin = (name: string) => BUILTIN_VOICES.some(([id]) => id === name)
-
-function renderVoices() {
-  const sel = $<HTMLSelectElement>('#voice')
-  sel.replaceChildren(...BUILTIN_VOICES.map(([id, label]) => new Option(label, id)))
-  for (const v of config.voices) sel.append(new Option(v.name, v.name))
-  if (!isBuiltin(prefs.voice) && !config.voices.some(v => v.name === prefs.voice)) prefs.voice = BUILTIN_VOICES[0][0]
-  sel.value = prefs.voice
-  $('#remove-voice').toggleAttribute('disabled', isBuiltin(prefs.voice))
-}
-
-function voiceChoice(): VoiceChoice {
-  return { voice: prefs.voice, instruct: '' }
-}
-
-function onVoiceChanged() {
-  savePrefs()
-  tts?.setVoice(voiceChoice())
-}
-
-const FORMAT_LABELS: Record<Format, string> = {
-  riscado: 'Riscado', negrito: 'Negrito', 'itálico': 'Itálico', marcado: 'Marcado', sublinhado: 'Sublinhado',
-}
-function renderSpeechOptions() {
-  const box = $('#speech-formats')
-  box.replaceChildren()
-  for (const f of FORMATS) {
-    const label = document.createElement('label')
-    label.className = 'check'
-    const cb = document.createElement('input')
-    cb.type = 'checkbox'
-    cb.checked = prefs.speech.formats.includes(f)
-    cb.addEventListener('change', () => {
-      prefs.speech = { ...prefs.speech, formats: FORMATS.filter(x => x === f ? cb.checked : prefs.speech.formats.includes(x)) }
-      onSpeechChanged()
-    })
-    label.append(cb, ` ${FORMAT_LABELS[f]}`)
-    box.append(label)
-  }
-  $<HTMLInputElement>('#speech-structures').checked = prefs.speech.structures
-}
-function onSpeechChanged() {
-  savePrefs()
-  tts?.setSpeech(prefs.speech)
-}
-
-async function refreshServer() {
-  const s = await invoke<ServerStatus>('server_status')
-  serverReady = s.healthy
-  const dot = $('#server-dot')
-  dot.className = 'dot ' + (s.healthy ? 'ok' : s.running ? 'loading' : 'off')
-  $('#server-state').textContent = s.healthy ? 'pronto' : s.running ? 'carregando…' : 'parado'
-  const log = $('#server-log')
-  const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 4
-  log.textContent = s.log.slice(-60).join('\n')
-  if (atBottom) log.scrollTop = log.scrollHeight
-  const [dir, bytes] = await invoke<[string, number]>('cache_info')
-  $('#cache-info').textContent = `Cache: ${(bytes / 1048576).toFixed(0)} MB`
-  $('#cache-info').title = dir
-}
-
-let pollTimer = 0
+// ---------- settings dialog ----------
 function openSettings() {
-  loadConfig()
   $<HTMLSelectElement>('#theme').value = prefs.theme
   $<HTMLSelectElement>('#flow').value = prefs.flow
   $<HTMLInputElement>('#font-size').value = String(prefs.fontSize)
-  $<HTMLSelectElement>('#bg-steps').value = String(prefs.bgSteps)
-  refreshServer()
-  pollTimer = window.setInterval(refreshServer, 1500)
+  $<HTMLSelectElement>('#arrows').value = prefs.arrows
   $<HTMLDialogElement>('#settings').showModal()
-}
-
-async function restartServer() {
-  config = {
-    ...config,
-    server_exe: $<HTMLInputElement>('#cfg-exe').value.trim(),
-    model_path: $<HTMLInputElement>('#cfg-model').value.trim(),
-    codec_path: $<HTMLInputElement>('#cfg-codec').value.trim(),
-    device: $<HTMLSelectElement>('#cfg-device').value,
-    port: parseInt($<HTMLInputElement>('#cfg-port').value, 10) || 8737,
-    autostart: $<HTMLInputElement>('#cfg-autostart').checked,
-  }
-  await invoke('set_config', { config })
-  toast('Iniciando o motor de voz…')
-  try {
-    await invoke('server_start')
-    toast('Motor de voz pronto')
-  } catch (e) {
-    toast(`${e}`, 8000)
-  }
-  refreshServer()
 }
 
 function wireUI() {
   $('#open-book').addEventListener('click', pickBook)
   $('#close-book').addEventListener('click', closeBook)
-  $('#play').addEventListener('click', togglePlay)
   $('#add-bookmark').addEventListener('click', addBookmark)
   $('#prev-page').addEventListener('click', () => turnPage('left'))
   $('#next-page').addEventListener('click', () => turnPage('right'))
@@ -617,8 +426,6 @@ function wireUI() {
     setSidebar(!prefs.sidebar)
     if (prefs.sidebar) selectTab(prefs.tab)
   })
-  $('#skip-back').addEventListener('click', () => tts?.skip(-1))
-  $('#skip-fwd').addEventListener('click', () => tts?.skip(1))
   $('#progress').addEventListener('change', e => view?.goToFraction(parseFloat((e.target as HTMLInputElement).value)))
 
   // Tabs: arrows move between tabs (automatic activation), Home/End jump.
@@ -637,100 +444,27 @@ function wireUI() {
   for (const t of document.querySelectorAll<HTMLButtonElement>('#sidebar [role=tab]'))
     t.addEventListener('click', () => selectTab(t.id.slice(4)))
 
-  const speed = $<HTMLSelectElement>('#speed')
-  speed.value = String(prefs.speed)
-  speed.addEventListener('change', () => { prefs.speed = parseFloat(speed.value); savePrefs(); tts?.setSpeed(prefs.speed) })
-  const live = $<HTMLSelectElement>('#live-steps')
-  live.value = String(prefs.liveSteps)
-  live.addEventListener('change', () => { prefs.liveSteps = +live.value; savePrefs(); if (tts) tts.liveSteps = prefs.liveSteps })
-  renderSpeechOptions()
-  $('#speech-structures').addEventListener('change', e => {
-    prefs.speech = { ...prefs.speech, structures: (e.target as HTMLInputElement).checked }
-    onSpeechChanged()
-  })
-
   document.addEventListener('keydown', onKey)
 
   // settings
   $('#settings-button').addEventListener('click', openSettings)
   $('#library-settings').addEventListener('click', openSettings)
-  $('#settings').addEventListener('close', () => clearInterval(pollTimer))
   $('#theme').addEventListener('change', e => { prefs.theme = (e.target as HTMLSelectElement).value; savePrefs(); applyTheme() })
   $('#flow').addEventListener('change', e => { prefs.flow = (e.target as HTMLSelectElement).value; savePrefs(); applyTheme() })
   $('#font-size').addEventListener('input', e => { prefs.fontSize = +(e.target as HTMLInputElement).value; savePrefs(); applyTheme() })
-  $('#voice').addEventListener('change', e => {
-    prefs.voice = (e.target as HTMLSelectElement).value
-    $('#remove-voice').toggleAttribute('disabled', isBuiltin(prefs.voice))
-    onVoiceChanged()
-  })
-  $('#bg-steps').addEventListener('change', e => { prefs.bgSteps = +(e.target as HTMLSelectElement).value; savePrefs() })
-
-  $('#pick-wav').addEventListener('click', async () => {
-    const p = await openDialog({ multiple: false, filters: [{ name: 'Áudio WAV', extensions: ['wav'] }] })
-    if (typeof p === 'string') $<HTMLInputElement>('#new-voice-wav').value = p
-  })
-  $('#add-voice').addEventListener('click', async () => {
-    const name = $<HTMLInputElement>('#new-voice-name').value.trim()
-    const wavPath = $<HTMLInputElement>('#new-voice-wav').value
-    const refText = $<HTMLTextAreaElement>('#new-voice-text').value
-    if (!name || !wavPath) { toast('Dê um nome e escolha o WAV'); return }
-    try {
-      toast('Registrando voz…')
-      await invoke('voice_add', { name, wavPath, refText })
-      await loadConfig()
-      prefs.voice = name
-      renderVoices()
-      onVoiceChanged()
-      toast(`Voz "${name}" adicionada`)
-    } catch (e) { toast(`${e}`, 6000) }
-  })
-  $('#remove-voice').addEventListener('click', async () => {
-    const name = $<HTMLSelectElement>('#voice').value
-    if (!name || isBuiltin(name)) return
-    if (!confirm(`Remover a voz "${name}"?`)) return
-    await invoke('voice_remove', { name })
-    prefs.voice = BUILTIN_VOICES[0][0]
-    await loadConfig()
-    onVoiceChanged()
-  })
-
-  $('#gen-book').addEventListener('click', async () => {
-    if (!view) return
-    const from = view.renderer.getContents()[0]?.index ?? 0
-    toast('Preparando capítulos…')
-    generatingBook = true
-    const total = await generateBook(view, from, voiceChoice(), config?.language ?? 'Portuguese', prefs.bgSteps,
-      prefs.speech, (d: number, t: number) => setStatus(`Preparando ${d}/${t} capítulos…`))
-    toast(`${total} trechos na fila de geração`)
-  })
-  $('#gen-stop').addEventListener('click', async () => { await invoke('tts_clear'); pending = 0; setStatus(''); toast('Geração parada') })
-  $('#cache-clear').addEventListener('click', async () => {
-    if (!confirm('Apagar todo o áudio gerado? Ele terá de ser gerado de novo.')) return
-    await invoke('cache_clear')
-    refreshServer()
-  })
-  $('#server-restart').addEventListener('click', restartServer)
+  $('#arrows').addEventListener('change', e => { prefs.arrows = (e.target as HTMLSelectElement).value as Prefs['arrows']; savePrefs() })
 
   // drag & drop a book onto the window
   getCurrentWebview().onDragDropEvent(e => {
     if (e.payload.type === 'drop' && e.payload.paths[0]) openBook(e.payload.paths[0])
   })
 
-  listen('server-ready', () => { serverReady = true; sounds.play('engine-ready') })
-  // First start: model download progress, CPU fallback, start failures.
-  listen<string>('engine-notice', e => {
-    toast(e.payload, 6000)
-    if (e.payload.startsWith('O motor de voz não iniciou')) sounds.play('error')
-  })
 }
 
-async function boot() {
+function boot() {
   wireUI()
   applyTheme()
   renderRecent()
-  await loadConfig()
-  const s = await invoke<ServerStatus>('server_status')
-  serverReady = s.healthy
 }
 
 boot()

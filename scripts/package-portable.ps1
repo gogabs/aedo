@@ -1,6 +1,6 @@
-<#
+﻿<#
   Builds the portable zip from the output of `npx tauri build`:
-    Aedo\Aedo.exe, Aedo\engine\..., Aedo\aedo-portatil.txt
+    Aedo\Aedo.exe, Aedo\aedo-portatil.txt
   The marker file makes the app keep all its data in Aedo\dados.
 
   Usage (after `npx tauri build`):
@@ -18,15 +18,12 @@ $stage = Join-Path ([IO.Path]::GetTempPath()) "aedo-portable-$PID"
 $root = Join-Path $stage 'Aedo'
 New-Item -ItemType Directory -Force $root | Out-Null
 Copy-Item (Join-Path $release 'aedo.exe') (Join-Path $root 'Aedo.exe')
-Copy-Item (Join-Path $release 'engine') $root -Recurse
 [IO.File]::WriteAllText((Join-Path $root 'aedo-portatil.txt'), @'
 Aedo portátil
 
 Enquanto este arquivo estiver aqui, o Aedo guarda tudo na pasta "dados", ao lado
-dele: configurações, marcadores, áudio gerado e os modelos de voz. Dá para levar a
-pasta inteira num pendrive.
-
-Na primeira vez que abrir, o Aedo baixa os modelos de voz (cerca de 1,3 GB).
+dele: configurações, livros recentes e marcadores. Dá para levar a pasta inteira
+num pendrive.
 
 Apague este arquivo para o Aedo usar a pasta do usuário do Windows, como a versão
 instalada.
